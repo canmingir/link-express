@@ -4,6 +4,7 @@ import * as authorization from "./authorization";
 
 import express, { NextFunction, Request, Response } from "express";
 
+import cookieParser from "cookie-parser";
 import cors from "cors";
 import { getConfig } from "./config";
 import health from "./routes/health";
@@ -58,6 +59,7 @@ if (appConfig.project) {
       "/saml",
       express.urlencoded({ extended: true }),
       handleBodyParserError,
+      cookieParser(),
       saml,
     );
   }

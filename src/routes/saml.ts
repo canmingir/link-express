@@ -29,14 +29,17 @@ const LOGIN_CODE_TTL_MS = 60 * 1000;
 const ASSERTION_ID_TTL_MS = 5 * 60 * 1000;
 const REQUEST_ID_TTL_MS = 5 * 60 * 1000;
 
-// In-memory stores assume this app runs as a single process; move to a
-// shared store (e.g. Redis) before running multiple instances.
 const pendingLogins = new Map<
   string,
   { accessToken: string; refreshToken: string; expiresAt: number }
 >();
 const seenAssertionIds = new Map<string, number>();
-const pendingRequests = new Map<string, number>();
+const pendingRequests = new Map<
+  string,
+  { expiresAt: number; bindingToken: string }
+>();
+
+const BINDING_COOKIE_NAME = "saml_binding";
 
 function cleanupExpired(): void {
   const now = Date.now();
@@ -53,8 +56,8 @@ function cleanupExpired(): void {
     }
   }
 
-  for (const [id, expiresAt] of pendingRequests) {
-    if (expiresAt <= now) {
+  for (const [id, entry] of pendingRequests) {
+    if (entry.expiresAt <= now) {
       pendingRequests.delete(id);
     }
   }
@@ -152,8 +155,22 @@ router.get("/login", async (req: Request, res: Response): Promise<void> => {
   }
 
   const { id, context } = await buildLoginRequest(tenant);
+  cleanupExpired();
 
-  pendingRequests.set(id, Date.now() + REQUEST_ID_TTL_MS);
+  const bindingToken = crypto.randomBytes(32).toString("hex");
+
+  pendingRequests.set(id, {
+    expiresAt: Date.now() + REQUEST_ID_TTL_MS,
+    bindingToken,
+  });
+
+  res.cookie(BINDING_COOKIE_NAME, bindingToken, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    maxAge: REQUEST_ID_TTL_MS,
+    path: "/saml/acs",
+  });
 
   const relayState = JSON.stringify({
     tenantKey: tenant.toLowerCase(),
@@ -198,12 +215,25 @@ router.post("/acs", async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
-  // Only a request ID this server actually issued (and hasn't already
-  // consumed) may be treated as "solicited"; anything else — including a
-  // replayed or forged one — is treated as an unsolicited response, which
-  // `allowUnsolicitedResponse: false` on the SP then rejects.
+  const pendingRequest = requestId
+    ? pendingRequests.get(requestId)
+    : undefined;
+  const bindingCookie = req.cookies?.[BINDING_COOKIE_NAME] as
+    | string
+    | undefined;
+
+  if (requestId) {
+    pendingRequests.delete(requestId);
+  }
+  res.clearCookie(BINDING_COOKIE_NAME, { path: "/saml/acs" });
+
+  const isBoundToThisBrowser =
+    !!pendingRequest &&
+    !!bindingCookie &&
+    bindingCookie === pendingRequest.bindingToken;
+
   const expectedRequestId =
-    requestId && pendingRequests.delete(requestId) ? requestId : null;
+    requestId && isBoundToThisBrowser ? requestId : null;
 
   let userId: string;
   let assertionId: string | undefined;
