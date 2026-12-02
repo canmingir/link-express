@@ -1,10 +1,9 @@
 import * as samlify from "samlify";
+import * as samlifyXmllintValidator from "@authenio/samlify-node-xmllint";
 
 import config from "../config";
 
-samlify.setSchemaValidator({
-  validate: () => Promise.resolve("SKIPPED_SCHEMA_VALIDATION"),
-});
+samlify.setSchemaValidator(samlifyXmllintValidator);
 
 function getSamlConfig() {
   const { project } = config();
