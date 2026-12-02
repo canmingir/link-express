@@ -528,6 +528,52 @@ router.get("/user", async (req: Request, res: Response): Promise<Response> => {
     });
   }
 
+  if (identityProvider.toUpperCase() === "SAML") {
+    let samlProfile: {
+      sub?: string;
+      type?: string;
+      identityProvider?: string;
+      email?: string;
+      displayName?: string;
+    } = {};
+
+    try {
+      samlProfile = jwt.verify(
+        refreshTokenHeader,
+        process.env.JWT_SECRET as string,
+      ) as {
+        sub?: string;
+        type?: string;
+        identityProvider?: string;
+        email?: string;
+        displayName?: string;
+      };
+    } catch (_) {
+      return res.status(401).end();
+    }
+
+    if (
+      samlProfile.sub !== userId ||
+      samlProfile.type !== "refresh" ||
+      (samlProfile.identityProvider || "").toUpperCase() !== "SAML"
+    ) {
+      return res.status(401).end();
+    }
+
+    const avatarUrl = `https://api.dicebear.com/7.x/bottts/svg?seed=${userId}`;
+
+    return res.status(200).json({
+      user: {
+        id: userId,
+        identityProvider: "SAML",
+        name: samlProfile.displayName || userId,
+        displayName: samlProfile.displayName || null,
+        avatarUrl,
+        email: samlProfile.email || null,
+      },
+    });
+  }
+
   const providerConfig = getProviderConfig(identityProvider) as {
     userUrl: string;
     userFields: {
