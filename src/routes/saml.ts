@@ -11,8 +11,6 @@ import {
   parseAssertion,
 } from "../lib/saml";
 
-const DEFAULT_ORGANIZATION_ID = "dfb990bb-81dd-4584-82ce-050eb8f6a12f";
-
 interface SamlContext {
   appId?: string;
   projectId?: string;
@@ -86,15 +84,9 @@ async function signSamlAccessToken(
     where: { userId, projectId, appId },
   });
 
-  const claims = permissions.length
-    ? {
-        oid: permissions[0].organizationId,
-        rls: permissions.map((p) => p.role),
-      }
-    : {
-        oid: DEFAULT_ORGANIZATION_ID,
-        rls: ["OWNER"],
-      };
+  if (!permissions.length) {
+    throw new AuthenticationError("No permission for the requested project");
+  }
 
   return jwt.sign(
     {
@@ -102,7 +94,8 @@ async function signSamlAccessToken(
       iss: "nuc",
       aid: appId,
       aud: projectId,
-      ...claims,
+      oid: permissions[0].organizationId,
+      rls: permissions.map((p) => p.role),
       identityProvider: "SAML",
       tenant: tenantKey,
       iat: Math.floor(Date.now() / 1000),
