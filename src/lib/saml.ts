@@ -135,11 +135,13 @@ async function parseAssertion(
   const nameID = extract.nameID as string | undefined;
   const mapping = getTenantConfig(tenantKey).attributeMapping;
 
-  const userId = extractAttribute(attributes, mapping?.userId) || nameID;
+  const rawUserId = extractAttribute(attributes, mapping?.userId) || nameID;
 
-  if (!userId) {
+  if (!rawUserId) {
     throw new Error("Cannot find user identifier in SAML assertion");
   }
+
+  const userId = `${tenantKey.toLowerCase()}:${rawUserId}`;
 
   return {
     userId,
