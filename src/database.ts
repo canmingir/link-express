@@ -7,6 +7,7 @@ import {
   type SequelizeOptions,
 } from "sequelize-typescript";
 import type { Config } from "./config";
+import { type Contribution, overridable } from "./kernel";
 import { DBMetrics } from "./metrics/dbMetrics";
 
 interface MetricsTimed {
@@ -114,6 +115,13 @@ function createSequelize({
   return sequelize;
 }
 
+const seeding = overridable("link.seeding", {
+  internal: (model: string): Record<string, unknown>[] =>
+    require(`./seeds/${model}.json`).seed,
+  seeds: (contributions: Contribution<Seed>[]): Seed[] =>
+    contributions.map(({ item }) => item),
+});
+
 async function seed(
   sequelize: Sequelize,
   { project, seeds }: { project: boolean; seeds: Seed[] },
@@ -123,8 +131,7 @@ async function seed(
   const rows = (model: string) =>
     seeds.filter((item) => item.model === model).flatMap((item) => item.seed);
 
-  const internal = (model: string): Record<string, unknown>[] =>
-    require(`./seeds/${model}.json`).seed;
+  const internal = seeding.internal;
 
   const create = async (model: string, data: Record<string, unknown>[]) => {
     if (!data.length) return;
@@ -150,5 +157,5 @@ async function seed(
   }
 }
 
-export { createSequelize, internalModels, metricsHooks, seed };
+export { createSequelize, internalModels, metricsHooks, seed, seeding };
 export type { Seed };

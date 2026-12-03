@@ -6,7 +6,7 @@ import type { ModelCtor, Sequelize } from "sequelize-typescript";
 import { type App, createApp, KernelError, type LayerDefinition, point } from "../kernel";
 import * as configModule from "../config";
 import type { Config } from "../config";
-import { createSequelize, internalModels, seed, type Seed } from "../database";
+import { createSequelize, internalModels, seed, seeding, type Seed } from "../database";
 import * as error from "../error";
 import { event as client } from "../event/client";
 import type { EventPayload, InitOptions } from "../event/client";
@@ -189,6 +189,11 @@ function layer(config: LinkConfig): LayerDefinition {
         },
       });
 
+      ctx.open(
+        seeding,
+        "Seeding: internal(model) returns link's own Organization, Project, Permission and Settings rows; seeds(contributions) picks the contributed seed sets to insert, each tagged with the layer that contributed it",
+      );
+
       const events = ctx.define(points.events, {
         cardinality: "list",
         description: "Event bus subscriptions",
@@ -282,8 +287,9 @@ function layer(config: LinkConfig): LayerDefinition {
       ctx.on("seed", async () => {
         if (!sequelize || !config.postgres?.sync) return;
 
-        await seed(sequelize, { project: Boolean(config.project), seeds: seeds.items() });
-        ctx.log(`seeded ${seeds.items().length} contributed seed sets`);
+        const selected = seeding.seeds(seeds.contributions());
+        await seed(sequelize, { project: Boolean(config.project), seeds: selected });
+        ctx.log(`seeded ${selected.length} of ${seeds.items().length} contributed seed sets`);
       });
 
       ctx.on("start", async () => {
@@ -376,6 +382,6 @@ function layer(config: LinkConfig): LayerDefinition {
   };
 }
 
-export { init, points, release, run };
+export { init, points, release, run, seeding };
 export type { EventBus, LinkConfig, Middleware, NavItem, Route, Subscription };
 export * from "../kernel";
