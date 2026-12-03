@@ -38,6 +38,27 @@ interface ProjectConfig {
       }
     >;
   };
+  saml?: {
+    entityId?: string;
+    acsUrl: string;
+    frontendRedirectUrl: string;
+    tenants: Record<
+      string,
+      {
+        entityId?: string;
+        idp: {
+          entityId: string;
+          ssoUrl: string;
+          certificate: string;
+        };
+        attributeMapping?: {
+          userId: string;
+          email?: string;
+          displayName?: string;
+        };
+      }
+    >;
+  };
 }
 
 interface LinkConfig {
