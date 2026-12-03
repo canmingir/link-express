@@ -1,7 +1,7 @@
 {
   "name": "@canmingir/link-express",
   "license": "Apache-2.0",
-  "version": "1.8.3",
+  "version": "1.8.4",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/canmingir/link-express.git"
