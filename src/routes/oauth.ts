@@ -18,7 +18,7 @@ if (!project) {
 
 const providers = project?.oauth?.providers || {};
 
-const identityProviders: Record<string, (typeof providers)[string]> = {};
+const identityProviders: Record<string, typeof providers[string]> = {};
 
 for (const [key, value] of Object.entries(providers)) {
   const identityProviderKey = key.toLowerCase();
@@ -73,17 +73,38 @@ router.post(
       password?: string;
     };
 
-    if (username && password && identityProvider.toUpperCase() === "DEMO") {
-      const {
-        username: demoUsername = "admin",
-        password: demoPassword = "admin",
-      } = project.credentials || {};
+    if (identityProvider.toUpperCase() === "DEMO") {
+      let userId: string;
 
-      if (username !== demoUsername || password !== demoPassword) {
-        throw new AuthenticationError("Invalid demo credentials");
+      if (refreshToken) {
+        const maybeInternal = jwt.decode(refreshToken) as any;
+
+        const isInternalRefresh =
+          maybeInternal?.type === "refresh" &&
+          (maybeInternal?.identityProvider || "").toUpperCase() === "DEMO";
+
+        if (!isInternalRefresh) {
+          throw new AuthenticationError("Invalid demo refresh token");
+        }
+
+        const verified = jwt.verify(
+          refreshToken,
+          process.env.JWT_SECRET as string,
+        ) as { sub: string; type: string; identityProvider: string };
+
+        userId = verified.sub;
+      } else {
+        const {
+          username: demoUsername = "admin",
+          password: demoPassword = "admin",
+        } = project.credentials || {};
+
+        if (username !== demoUsername || password !== demoPassword) {
+          throw new AuthenticationError("Invalid demo credentials");
+        }
+
+        userId = "1001";
       }
-
-      const userId = "1001";
 
       let accessToken: string;
 
@@ -137,7 +158,7 @@ router.post(
         );
       }
 
-      const refreshToken = jwt.sign(
+      const newDemoRefreshToken = jwt.sign(
         {
           sub: userId,
           type: "refresh",
@@ -150,7 +171,7 @@ router.post(
 
       return res.status(200).json({
         accessToken,
-        refreshToken,
+        refreshToken: newDemoRefreshToken,
       });
     }
 
