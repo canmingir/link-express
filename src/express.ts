@@ -7,6 +7,7 @@ import express, { NextFunction, Request, Response } from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import { getConfig } from "./config";
+import google from "./routes/google";
 import health from "./routes/health";
 import helmet from "helmet";
 import metrics from "./routes/metrics";
@@ -61,6 +62,16 @@ if (appConfig.project) {
       handleBodyParserError,
       cookieParser(),
       saml,
+    );
+  }
+
+  if (appConfig.project.google) {
+    app.use(
+      "/google",
+      express.json(),
+      handleBodyParserError,
+      cookieParser(),
+      google,
     );
   }
 

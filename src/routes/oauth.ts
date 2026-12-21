@@ -6,6 +6,7 @@ import Permission from "../models/Permission.model";
 import axios from "axios";
 import config from "../config";
 import jwt from "jsonwebtoken";
+import { googleUserOf } from "../lib/google";
 import { verifyCognitoAccessToken } from "../lib/cognitoVerifier";
 
 const router = express.Router();
@@ -552,6 +553,14 @@ router.get("/user", async (req: Request, res: Response): Promise<Response> => {
         avatarUrl,
       },
     });
+  }
+
+  if (identityProvider.toUpperCase() === "GOOGLE") {
+    const googleUser = googleUserOf(refreshTokenHeader, userId);
+
+    if (googleUser) {
+      return res.status(200).json({ user: googleUser });
+    }
   }
 
   if (identityProvider.toUpperCase() === "SAML") {

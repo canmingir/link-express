@@ -38,6 +38,14 @@ interface ProjectConfig {
       }
     >;
   };
+  google?: {
+    clientId: string;
+    redirectUri: string;
+    frontendRedirectUrl: string;
+    domains?: string[];
+    scopes?: string[];
+    offline?: boolean;
+  };
   saml?: {
     entityId?: string;
     acsUrl: string;

@@ -11,6 +11,7 @@ import * as error from "../error";
 import { event as client } from "../event/client";
 import type { EventPayload, InitOptions } from "../event/client";
 import * as platform from "../platform";
+import { google } from "../lib/google";
 
 interface Route {
   path: string;
@@ -192,6 +193,11 @@ function layer(config: LinkConfig): LayerDefinition {
       ctx.open(
         seeding,
         "Seeding: internal(model) returns link's own Organization, Project, Permission and Settings rows; seeds(contributions) picks the contributed seed sets to insert, each tagged with the layer that contributed it",
+      );
+
+      ctx.open(
+        google,
+        "Google login: grant(grant) receives the signed-in user's profile and Google tokens (including the offline refresh token when project.google.offline is set) after every Google login; return false to send the user through Google's consent screen once more",
       );
 
       const events = ctx.define(points.events, {
@@ -382,6 +388,7 @@ function layer(config: LinkConfig): LayerDefinition {
   };
 }
 
-export { init, points, release, run, seeding };
+export { google, init, points, release, run, seeding };
+export type { GoogleGrant, GoogleProfile } from "../lib/google";
 export type { EventBus, LinkConfig, Middleware, NavItem, Route, Subscription };
 export * from "../kernel";
