@@ -1,14 +1,11 @@
 import type { FindOptions, Model, ModelStatic } from "sequelize";
 
-const DEFAULT_PAGE = 1;
-const DEFAULT_LIMIT = 10;
-
 async function paginate<T extends Model>(
   model: ModelStatic<T>,
   findOptions: FindOptions<T> = {},
   {
-    page = DEFAULT_PAGE,
-    limit = DEFAULT_LIMIT,
+    page = 1,
+    limit = 10,
   }: {
     page?: number;
     limit?: number;
