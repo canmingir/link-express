@@ -36,6 +36,9 @@
       "sequelize": [
         "dist/src/sequelize.d.ts"
       ],
+      "pagination": [
+        "dist/src/pagination.d.ts"
+      ],
       "event": [
         "dist/src/event/index.d.ts"
       ],
@@ -75,6 +78,7 @@
     "./error": "./dist/src/error.js",
     "./types": "./dist/src/types/index.js",
     "./sequelize": "./dist/src/sequelize.js",
+    "./pagination": "./dist/src/pagination.js",
     "./event": "./dist/src/event/index.js",
     "./event/client": "./dist/src/event/client/index.js",
     "./event/server": "./dist/src/event/server/server.js",
