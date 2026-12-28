@@ -73,3 +73,53 @@ describe("createOpenAICompatibleAdapter extraBody", () => {
     assert.strictEqual((calls[0].messages as unknown[]).length, 1);
   });
 });
+
+describe("createOpenAICompatibleAdapter self-hosted models", () => {
+  it("merges system messages into a single leading one", async () => {
+    const { client, calls } = fakeClient();
+    const adapter = createOpenAICompatibleAdapter({
+      providerLabel: "test",
+      client,
+      defaultModel: "m",
+    });
+
+    await adapter.generate({
+      messages: [
+        { role: "system", content: "a" },
+        { role: "user", content: "hi" },
+        { role: "system", content: "b" },
+      ],
+      responseFormat: "{ok:boolean}",
+    });
+
+    const messages = calls[0].messages as { role: string; content: string }[];
+    assert.deepEqual(
+      messages.map(({ role }) => role),
+      ["system", "user"]
+    );
+    assert.ok(messages[0].content.startsWith("a\n\nb\n\nRespond with ONLY"));
+  });
+
+  it("disables thinking only when LLM_ENABLE_THINKING is false", async () => {
+    const { client, calls } = fakeClient();
+    const adapter = createOpenAICompatibleAdapter({
+      providerLabel: "test",
+      client,
+      defaultModel: "m",
+    });
+    const previous = process.env.LLM_ENABLE_THINKING;
+
+    try {
+      delete process.env.LLM_ENABLE_THINKING;
+      await adapter.generate({ messages: [{ role: "user", content: "hi" }] });
+      process.env.LLM_ENABLE_THINKING = "false";
+      await adapter.generate({ messages: [{ role: "user", content: "hi" }] });
+    } finally {
+      if (previous === undefined) delete process.env.LLM_ENABLE_THINKING;
+      else process.env.LLM_ENABLE_THINKING = previous;
+    }
+
+    assert.strictEqual(calls[0].chat_template_kwargs, undefined);
+    assert.deepEqual(calls[1].chat_template_kwargs, { enable_thinking: false });
+  });
+});
