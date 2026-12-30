@@ -25,6 +25,23 @@ const definition = ({ type, notNull, fallback, identity, generated }: Column, se
     .filter(Boolean)
     .join(" ");
 
+const STRING = /^(?:text|character varying|character)(?:\((\d+)\))?(\[\])?$/;
+
+function retype(column: string, from: string, to: string): { sql: string; warning: string } {
+  const target = STRING.exec(to);
+  const limit = target?.[1];
+  const room = STRING.exec(from)?.[1];
+  const direct = target && (!target[2] || from.endsWith("[]"));
+
+  return {
+    sql: `TYPE ${to}${direct ? "" : ` USING ${id(column)}::text::${to}`}`,
+    warning:
+      direct && limit && !(room && Number(room) <= Number(limit))
+        ? `fails if a value is longer than ${limit} characters`
+        : "check that every value converts",
+  };
+}
+
 function enums(structure: Structure): Map<string, string[]> {
   const found = new Map<string, string[]>();
 
@@ -158,8 +175,9 @@ function statements(from: Structure, to: Structure): { sql: string[]; warnings: 
 
       if (retyped) {
         if (old.fallback !== null) altered.push(`${alter} DROP DEFAULT`);
-        altered.push(`${alter} TYPE ${wanted.type} USING ${id(column)}::text::${wanted.type}`);
-        warnings.push(`${table}.${column}: ${old.type} becomes ${wanted.type}, check that every value converts`);
+        const { sql, warning } = retype(column, old.type, wanted.type);
+        altered.push(`${alter} ${sql}`);
+        warnings.push(`${table}.${column}: ${old.type} becomes ${wanted.type}, ${warning}`);
       }
 
       if (wanted.fallback !== null && (retyped || old.fallback !== wanted.fallback)) {
@@ -192,14 +210,14 @@ function statements(from: Structure, to: Structure): { sql: string[]; warnings: 
   };
 }
 
+const QUOTED_OR_BREAK = /'(?:[^']|'')*'|"(?:[^"]|"")*"|\n/g;
+
 const block = (sql: string[]) =>
   sql
-    .map((statement) => `${statement};`)
+    .map((statement) => `      ${statement.replace(QUOTED_OR_BREAK, (part) => (part === "\n" ? "\n      " : part))};`)
     .join("\n")
     .replace(/[\\`]|\$\{/g, "\\$&")
-    .split("\n")
-    .map((line) => `      ${line}`)
-    .join("\n");
+    .replace(/\r/g, "\\r");
 
 const variable = (name: string) => `m${name.replace(/-(.)/g, (_, letter: string) => letter.toUpperCase())}`;
 

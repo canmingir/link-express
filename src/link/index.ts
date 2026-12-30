@@ -19,6 +19,7 @@ import {
   migrations as linkMigrations,
   validate as validateMigrations,
 } from "../migrations";
+import { RECORDS } from "../migrations/schema";
 import { type Database, database, expose, migrate, type MigrateOptions, type Open } from "./migrate";
 
 interface Route {
@@ -100,8 +101,9 @@ function release(): void {
 }
 
 async function init(config: LinkConfig = {}): Promise<App> {
+  const definition = layer(config, (open) => expose(app, open));
   const app = claim(() => createApp({ log: config.quiet ? () => {} : undefined }));
-  return app.use(layer(config, (open) => expose(app, open)));
+  return app.use(definition);
 }
 
 async function run(app: App): Promise<App> {
@@ -342,6 +344,7 @@ function layer(config: LinkConfig, expose: (open: Open) => void): LayerDefinitio
 
         if (sequelize && config.postgres?.sync) {
           await sequelize.sync({ force: true });
+          await sequelize.query(`DROP TABLE IF EXISTS "${RECORDS}"`);
         }
 
         if (sequelize && config.postgres?.migrate) {

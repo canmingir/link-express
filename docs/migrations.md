@@ -10,8 +10,8 @@ Each layer owns the migrations of its own tables. Apps above it get them with th
 3. Read the SQL and the warnings. A renamed column is seen as one deleted and one added, which loses its data: use
    `RENAME COLUMN` instead. Data that has to be moved is written by hand.
 
-`generate` and `check` work in a temporary database on the configured server, which has to be local. The generated SQL
-is tried there before it is written. `generate` refuses changes to the tables of a lower layer, and changes it cannot
+`generate` and `check` work in a temporary database on the configured server, which has to be local. They run the
+migrations there in a schema of their own, one transaction each, and try the generated SQL before it is written. `generate` refuses changes to the tables of a lower layer, and changes it cannot
 write, such as removing an enum value. A new enum value cannot be used in the migration that adds it, for example as a
 default: generate the value first, then change the default and generate again.
 
@@ -49,7 +49,7 @@ Without migrations yet, `generate baseline` writes the first one. Extensions are
 
 With `postgres.migrate: true`, pending migrations run at startup, layer by layer from the bottom up, before any other
 `migrate` hook. They are recorded in `LinkMigration` as `<layer>/<name>`. It is off by default, needs Postgres and
-cannot be combined with `postgres.sync`, which drops every table.
+cannot be combined with `postgres.sync`, which drops every table and the records with them.
 
 - Each migration runs in its own transaction. If one fails, it is rolled back and the app does not start.
 - Only one instance migrates at a time; the others wait.
@@ -58,6 +58,7 @@ cannot be combined with `postgres.sync`, which drops every table.
 - `query` always uses the migration's transaction. Statements that Postgres refuses in a transaction, such as
   `CREATE INDEX CONCURRENTLY`, cannot be used.
 - A layer only changes its own tables, and never edits a migration that has been released.
+- Do not put a schema such as `public.` before a name: `generate`, `check` and `baseline` run the SQL in another one.
 - Use SQL, not models or `sync()`: those follow the latest code, not the schema at that point.
 
 ## Commands
@@ -77,7 +78,7 @@ cannot be combined with `postgres.sync`, which drops every table.
 ## Databases from before migrations
 
 A layer's first migration, `0001-baseline`, creates the schema it had when it started using migrations. A database that
-has tables but no records is never marked by itself: the app stops. `baseline` builds the baselines in a temporary
+has tables of a baseline but no records is never marked by itself: the app stops. `baseline` builds the baselines in a temporary
 schema, compares them with the database and marks them only if they match. Otherwise it lists the differences and changes
 nothing.
 

@@ -10,15 +10,22 @@ import type { Migration, MigrationContext } from "./types";
 const BASELINE = "0001-baseline";
 const LOCK = "hashtext('link-express.migrations')";
 const LOCK_TIMEOUT = "5s";
+const SCRATCH = "link_scratch";
+const ENTER_SCRATCH = `SELECT set_config('search_path', '${SCRATCH}, ' || current_setting('search_path'), true)`;
 
 const UNTRACKED =
   "Nothing was changed. If this database already has the current schema, mark it with the baseline command " +
-  "(link.migrate(app, \"baseline\")), then start the app again.";
+  "(link.migrate(app, {}, [\"baseline\"])), then start the app again.";
 
 interface Entry {
   id: string;
   layer: string;
   migration: Migration;
+}
+
+interface Expectation {
+  created: Schema;
+  edits: { table: string; object: string; sql?: string }[];
 }
 
 interface Migrator {
@@ -159,6 +166,61 @@ function createMigrator(
       throw error;
     });
 
+  const replayed = async <T>(work: (context: MigrationContext, owners: Record<string, string>) => Promise<T>): Promise<T> => {
+    const owners: Record<string, string> = {};
+    await query(`DROP SCHEMA IF EXISTS ${SCRATCH} CASCADE; CREATE SCHEMA ${SCRATCH}`);
+
+    try {
+      for (const { layer, migration } of entries) {
+        await sequelize.transaction(async (transaction) => {
+          const context = contextOf(transaction);
+          await context.query(ENTER_SCRATCH);
+          await migration.up(context);
+          for (const table of await tables(context.query)) owners[table] ??= layer;
+        });
+      }
+
+      return await discarded(async (context) => {
+        await context.query(ENTER_SCRATCH);
+        return work(context, owners);
+      });
+    } finally {
+      await query(`DROP SCHEMA ${SCRATCH} CASCADE`);
+    }
+  };
+
+  const expectations = async (context: MigrationContext) => {
+    const { query: run } = context;
+    const before = await extensions(run);
+    const expected = new Map<string, Expectation>();
+    let last: Schema = {};
+
+    await run(`SAVEPOINT expected; CREATE SCHEMA ${SCRATCH}; ${ENTER_SCRATCH}`);
+
+    for (const entry of entries.filter(isBaseline)) {
+      await entry.migration.up(context);
+      const next = await snapshot(run);
+      const previous = last;
+
+      expected.set(entry.id, {
+        created: Object.fromEntries(Object.entries(next).filter(([table]) => !previous[table])),
+        edits: Object.keys(next)
+          .filter((table) => previous[table])
+          .flatMap((table) =>
+            [...new Set([...Object.keys(previous[table]), ...Object.keys(next[table])])]
+              .filter((object) => previous[table][object] !== next[table][object])
+              .map((object) => ({ table, object, sql: next[table][object] })),
+          ),
+      });
+      last = next;
+    }
+
+    const missing = (await extensions(run)).filter((name) => !before.includes(name));
+    await run("ROLLBACK TO SAVEPOINT expected");
+
+    return { expected, missing, owned: Object.keys(last) };
+  };
+
   const requireEmpty = async () => {
     if ((await tables(query)).length || (await applied()).length) {
       throw new MigrationFailure("this needs an empty database");
@@ -180,9 +242,16 @@ function createMigrator(
           const existing = await tables(query);
 
           if (existing.length) {
-            throw new MigrationFailure(
-              `the database has ${existing.length} tables (${existing.slice(0, 5).join(", ")}${existing.length > 5 ? ", …" : ""}) but no migration records. ${UNTRACKED}`,
-            );
+            const { owned } = await discarded(expectations);
+            const untracked = existing.filter((table) => owned.includes(table));
+
+            if (untracked.length) {
+              throw new MigrationFailure(
+                `the database has ${untracked.length} of the app's tables (${untracked.slice(0, 5).join(", ")}${untracked.length > 5 ? ", …" : ""}) but no migration records. ${UNTRACKED}`,
+              );
+            }
+
+            log(`tables no layer owns, left as they are: ${existing.join(", ")}`);
           }
         }
 
@@ -216,30 +285,17 @@ function createMigrator(
           const pending = entries.filter((entry) => isBaseline(entry) && !done.includes(entry.id));
           if (!pending.length) return [];
 
-          const before = await extensions(run);
-          const expected = new Map<string, Schema>();
+          const { expected, missing, owned } = await expectations(context);
+          const current = await snapshot(run);
+          const existing = Object.keys(current);
 
-          await run(
-            "SAVEPOINT expected; CREATE SCHEMA link_baseline; " +
-              "SELECT set_config('search_path', 'link_baseline, ' || current_setting('search_path'), true)",
-          );
-
-          const seen = new Set<string>();
-
-          for (const entry of entries.filter(isBaseline)) {
-            await entry.migration.up(context);
-            const own = Object.entries(await snapshot(run)).filter(([table]) => !seen.has(table));
-            own.forEach(([table]) => seen.add(table));
-            expected.set(entry.id, Object.fromEntries(own));
-          }
-
-          const missing = (await extensions(run)).filter((name) => !before.includes(name));
-          await run("ROLLBACK TO SAVEPOINT expected");
-
-          const existing = await tables(run);
-          const adopted = pending.filter(({ id }) =>
-            Object.keys(expected.get(id)!).some((table) => existing.includes(table)),
-          );
+          const adopted = pending.filter(({ id }) => {
+            const { created, edits } = expected.get(id)!;
+            const names = Object.keys(created);
+            return names.length
+              ? names.some((table) => current[table])
+              : edits.some(({ table, object, sql }) => sql !== undefined && current[table]?.[object] !== undefined);
+          });
 
           if (!adopted.length) {
             throw new MigrationFailure("the database has none of the baseline's tables; start the app to create them");
@@ -248,8 +304,30 @@ function createMigrator(
           for (const { migration } of adopted) await migration.adopt?.(context);
 
           const actual = await snapshot(run);
-          const wanted: Schema = Object.assign({}, ...adopted.map(({ id }) => expected.get(id)));
-          const found = Object.fromEntries(Object.entries(actual).filter(([table]) => wanted[table]));
+          const wanted: Schema = {};
+          const found: Schema = {};
+          const whole = new Set<string>();
+
+          for (const { id } of adopted) {
+            const { created, edits } = expected.get(id)!;
+
+            for (const [table, objects] of Object.entries(created)) {
+              whole.add(table);
+              wanted[table] = { ...objects };
+              if (actual[table]) found[table] = actual[table];
+            }
+
+            for (const { table, object, sql } of edits) {
+              wanted[table] ??= {};
+              if (sql === undefined) delete wanted[table][object];
+              else wanted[table][object] = sql;
+
+              if (whole.has(table)) continue;
+              found[table] ??= {};
+              if (actual[table]?.[object] !== undefined) found[table][object] = actual[table][object];
+            }
+          }
+
           const differences = [
             ...missing.map((name) => `extension ${name}: missing`),
             ...compare(wanted, found),
@@ -262,7 +340,7 @@ function createMigrator(
             );
           }
 
-          const others = existing.filter((table) => !seen.has(table));
+          const others = existing.filter((table) => !owned.includes(table));
           if (others.length) log(`tables no layer owns, left as they are: ${others.join(", ")}`);
 
           await prepare(run);
@@ -275,10 +353,7 @@ function createMigrator(
       locked(async () => {
         await requireEmpty();
 
-        const migrated = await discarded(async (context) => {
-          for (const { migration } of entries) await migration.up(context);
-          return snapshot(context.query);
-        });
+        const migrated = await replayed(({ query: run }) => snapshot(run));
 
         return compare(flatten(await modelled()), migrated);
       }),
@@ -289,14 +364,8 @@ function createMigrator(
 
         const target = await modelled();
 
-        return discarded(async (context) => {
-          const owner = { ...owners };
-
-          for (const entry of entries) {
-            await entry.migration.up(context);
-            for (const table of await tables(context.query)) owner[table] ??= entry.layer;
-          }
-
+        return replayed(async (context, created) => {
+          const owner = { ...created, ...owners };
           const current = await structure(context.query);
           const own = (found: Structure): Structure =>
             Object.fromEntries(Object.entries(found).filter(([table]) => owner[table] === layer));
@@ -317,7 +386,9 @@ function createMigrator(
 
           if (!forward.sql.length) return { up: [], warnings: [] };
 
-          await context.query(forward.sql.join(";\n"));
+          await context.query(forward.sql.join(";\n")).catch((error) => {
+            throw new MigrationFailure(`Postgres refuses the generated SQL (${error.message}), write it by hand:`, forward.sql);
+          });
           const remaining = compare(flatten(target), await snapshot(context.query));
 
           if (remaining.length) {
@@ -328,8 +399,11 @@ function createMigrator(
           let down: string[] | undefined;
 
           if (!back.unsupported.length) {
-            await context.query(back.sql.join(";\n"));
-            if (!compare(flatten(current), await snapshot(context.query)).length) down = back.sql;
+            const reverted = await context.query(back.sql.join(";\n")).then(
+              () => true,
+              () => false,
+            );
+            if (reverted && !compare(flatten(current), await snapshot(context.query)).length) down = back.sql;
           }
 
           return { up: forward.sql, down, warnings: forward.warnings };

@@ -1,11 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DataTypes, literal, type ModelAttributes, type ModelOptions } from "sequelize";
 import { Column, Model, Sequelize, Table } from "sequelize-typescript";
-import { createMigrator, type Migration, validate } from "../../dist/src/migrations";
+import { createMigrator, type Migration, validate, write } from "../../dist/src/migrations";
 import * as link from "../../dist/src/link";
 
 const server = process.env.TEST_POSTGRES_URI;
@@ -122,8 +122,20 @@ describe("up", () => {
     const db = connect(await createDatabase());
     await db.query(`CREATE TABLE "A" (id INTEGER PRIMARY KEY, name TEXT)`);
 
-    expect(await message(createMigrator(db, base).up())).toContain("no migration records");
+    const error = await message(createMigrator(db, base).up());
+    expect(error).toContain("no migration records");
+    expect(error).toContain('link.migrate(app, {}, ["baseline"])');
     expect(await tables(db)).toEqual(["A"]);
+  });
+
+  test("starts next to tables that no layer owns", async () => {
+    const db = connect(await createDatabase());
+    await db.query(`CREATE TABLE "Audit" (id INTEGER)`);
+    const lines: string[] = [];
+
+    expect(await createMigrator(db, base, (line) => lines.push(line)).up()).toEqual(["base/0001-baseline"]);
+    expect(lines.join()).toContain("Audit");
+    expect(await tables(db)).toEqual(["A", "Audit", "LinkMigration"]);
   });
 
   test("refuses the untracked tables of a layer that joins later", async () => {
@@ -210,6 +222,31 @@ describe("baseline", () => {
 
     expect(await migrator.baseline()).toEqual(["base/0001-baseline"]);
     expect(await migrator.up()).toEqual(["upper/0001-baseline"]);
+  });
+
+  test("checks the columns a layer adds to a lower layer's table", async () => {
+    const adding = on("upper", item("0001-baseline", `ALTER TABLE "A" ADD COLUMN upper_x TEXT; CREATE TABLE "B" (id INTEGER)`));
+    const all = [...base, ...adding];
+    const complete = connect(await createDatabase());
+    await complete.query(`CREATE TABLE "A" (id INTEGER PRIMARY KEY, name TEXT, upper_x TEXT); CREATE TABLE "B" (id INTEGER)`);
+    const behind = connect(await createDatabase());
+    await behind.query(`CREATE TABLE "A" (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE "B" (id INTEGER)`);
+
+    expect(await createMigrator(complete, all).baseline()).toEqual(["base/0001-baseline", "upper/0001-baseline"]);
+    expect(await message(createMigrator(behind, all).baseline())).toContain('"A" column upper_x: missing');
+  });
+
+  test("checks only the added columns when the lower layer has moved on", async () => {
+    const adding = on("upper", item("0001-baseline", `ALTER TABLE "A" ADD COLUMN upper_x TEXT`));
+    const later = on("base", item("0002-y", `ALTER TABLE "A" ADD COLUMN y TEXT`));
+    const db = connect(await createDatabase());
+    await createMigrator(db, [...base, ...later]).up();
+    await db.query(`ALTER TABLE "A" ADD COLUMN upper_x INTEGER`);
+    const migrator = createMigrator(db, [...base, ...later, ...adding]);
+
+    expect(await message(migrator.baseline())).toContain('"A" column upper_x: expected text, found integer');
+    await db.query(`ALTER TABLE "A" ALTER COLUMN upper_x TYPE TEXT`);
+    expect(await migrator.baseline()).toEqual(["upper/0001-baseline"]);
   });
 
   test("reports a missing extension", async () => {
@@ -321,6 +358,56 @@ describe("plan", () => {
     const db = connect(await createDatabase());
 
     expect(await createMigrator(db, all).up()).toEqual(["base/0001-baseline", "base/0002-b", "base/0003-default"]);
+    expect((await plan(E("b"), all)).up).toEqual([]);
+  });
+
+  test("shortening a string column refuses longer values instead of cutting them", async () => {
+    const long = on("base", item("0001-baseline", `CREATE TABLE "A" (id INTEGER PRIMARY KEY, name VARCHAR(10), tags VARCHAR(10)[])`));
+    const short = { type: DataTypes.STRING(3) };
+    const result = await plan({ A: { attributes: { id: key, name: short, tags: DataTypes.ARRAY(DataTypes.STRING(3)) } } }, long);
+    const db = connect(await createDatabase());
+    await createMigrator(db, long).up();
+    await db.query(`INSERT INTO "A" VALUES (1, 'abcdefghij', NULL)`);
+
+    expect(result.warnings.join()).toContain("longer than 3 characters");
+    expect(await message(db.query(result.up.join(";\n")))).toContain("too long");
+    await db.query(`UPDATE "A" SET name = 'abc', tags = '{abcdefghij}'`);
+    expect(await message(db.query(result.up.join(";\n")))).toContain("too long");
+  });
+
+  test("converts a string column to another type", async () => {
+    const result = await plan({ A: { attributes: { id: key, name: DataTypes.INTEGER } } });
+    const db = connect(await createDatabase());
+    await createMigrator(db, base).up();
+    await db.query(`INSERT INTO "A" VALUES (1, '42')`);
+    await db.query(result.up.join(";\n"));
+
+    expect(await rows(db, `SELECT name FROM "A"`)).toEqual([{ name: 42 }]);
+  });
+
+  test("asks for a hand-written migration when Postgres refuses the SQL", async () => {
+    const auto = { A: { attributes: { id: { ...key, autoIncrement: true }, name: text } } };
+    expect(await message(plan(auto))).toContain("write it by hand");
+
+    const reference = { type: text, references: { model: "A", key: "id" } };
+    const retyped = {
+      A: { attributes: { id: { type: text, primaryKey: true }, name: text } },
+      B: { attributes: { id: key, a_id: reference } },
+    };
+    const linked = on("base", item("0002-b", `CREATE TABLE "B" (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES "A" (id))`));
+    expect(await message(plan(retyped, [...base, ...linked]))).toContain("write it by hand");
+  });
+
+  test("writes line breaks inside values as they are", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "link-migrations-"));
+    const up = [`CREATE TABLE "A" (\n  t TEXT DEFAULT 'x\r\n  it''s\n"y'\n)`];
+    const file = write(directory, "../types", "0001-a", { up, warnings: [] });
+    let sql = "";
+    const { default: migration } = await import(file);
+    await migration.up({ query: async (text: string) => { sql = text; return []; } });
+
+    expect(sql).toContain(`'x\r\n  it''s\n"y'`);
+    expect(readFileSync(file, "utf8")).toContain(`\n        t TEXT`);
   });
 
   test("does not write changes to a lower layer's table", async () => {
@@ -389,6 +476,28 @@ describe("link", () => {
     expect(await rows(admin, "SELECT 1 FROM pg_database WHERE datname LIKE 'link\\_%' AND datname NOT LIKE 'link\\_test\\_%'")).toEqual([]);
   });
 
+  test("check and generate leave the configured database alone", async () => {
+    const uri = await createDatabase();
+    await connect(uri).query(`CREATE TABLE "Mine" (id INTEGER)`);
+    const directory = mkdtempSync(join(tmpdir(), "link-migrations-"));
+
+    await link.migrate(await app({ uri }), {}, ["check"]);
+    link.release();
+    await link.migrate(await app({ uri }), { directory }, ["generate", "nothing"]);
+    expect(await tables(connect(uri))).toEqual(["Mine"]);
+  });
+
+  test("sync removes the records of the tables it drops", async () => {
+    const uri = await createDatabase();
+    for (const mode of [{ migrate: true }, { sync: true }]) {
+      const started = await app({ uri, ...mode });
+      await started.start();
+      await started.stop();
+    }
+
+    expect(await tables(connect(uri))).not.toContain("LinkMigration");
+  });
+
   test("generate only runs on a local server", async () => {
     const remote = await app({ uri: "postgres://u:p@db.example.com:5432/live" });
     expect(await message(link.migrate(remote, { directory: "x" }, ["generate", "add-x"]))).toContain("only runs on a local Postgres");
@@ -418,7 +527,6 @@ describe("link", () => {
 
   test("rejects sync with migrate, and a database that is not Postgres", async () => {
     expect(await message(app({ migrate: true, sync: true }))).toContain("cannot be combined");
-    link.release();
     const sqlite = await app({ uri: "sqlite::memory:", migrate: true });
     expect(await message(sqlite.start())).toContain("migrations need Postgres");
   });
