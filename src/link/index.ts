@@ -20,7 +20,7 @@ import {
   validate as validateMigrations,
 } from "../migrations";
 import { RECORDS } from "../migrations/schema";
-import { type Database, database, expose, migrate, type MigrateOptions, type Open } from "./migrate";
+import { type Database, database, expose, migrate, type MigrateOptions, type Open, requested } from "./migrate";
 
 interface Route {
   path: string;
@@ -107,6 +107,16 @@ async function init(config: LinkConfig = {}): Promise<App> {
 }
 
 async function run(app: App): Promise<App> {
+  const command = requested();
+
+  if (command) {
+    await migrate(app, command.options, command.args).catch((reason) => {
+      console.error(reason.message);
+      process.exit(1);
+    });
+    process.exit(0);
+  }
+
   await app.start();
 
   const shutdown = () =>

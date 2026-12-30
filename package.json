@@ -68,7 +68,8 @@
   "author": "NucTeam",
   "bin": {
     "event-listener": "./bin/event-listener.ts",
-    "link-dataset": "./bin/dataset.ts"
+    "link-dataset": "./bin/dataset.ts",
+    "link-migrate": "./bin/migrate.ts"
   },
   "exports": {
     ".": "./dist/index.js",
@@ -97,7 +98,7 @@
     "test:watch": "bunx mocha --watch",
     "lint": "bunx eslint . --ext .ts",
     "test:kernel": "bun test src/kernel",
-    "migrate": "bun run build && bun scripts/migrate.ts",
+    "migrate": "bun run build && bun bin/migrate.ts",
     "test:migrations": "bun run build && bun test src/migrations"
   },
   "dependencies": {

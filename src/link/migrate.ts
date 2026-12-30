@@ -12,12 +12,27 @@ interface Database {
 
 interface MigrateOptions {
   directory?: string;
+  layer?: string;
   types?: string;
+}
+
+interface MigrateRequest {
+  args: string[];
+  options: MigrateOptions;
 }
 
 type Open = (name?: string) => Promise<Database>;
 
 const databases = new WeakMap<App, Open>();
+
+const REQUEST = Symbol.for("link-express.migrate");
+const shared = globalThis as { [REQUEST]?: MigrateRequest };
+
+function request(value: MigrateRequest): void {
+  shared[REQUEST] = value;
+}
+
+const requested = (): MigrateRequest | undefined => shared[REQUEST];
 
 function expose(app: App, open: Open): void {
   databases.set(app, open);
@@ -81,7 +96,9 @@ async function generate(app: App, title: string | undefined, options: MigrateOpt
 
   if (!options.directory) throw new Error("generate needs the directory of the migrations");
 
-  const layer = app.path[app.path.length - 1];
+  const layer = options.layer ?? app.path[app.path.length - 1];
+  if (!app.path.includes(layer)) throw new Error(`there is no layer ${layer} on the path ${app.path.join(" → ")}`);
+
   const { plan, names } = await temporary(app, async (opened) => ({
     plan: await opened.migrator().plan(layer, opened.owners),
     names: opened.names(layer),
@@ -133,5 +150,5 @@ async function migrate(app: App, options: MigrateOptions = {}, args = process.ar
   }
 }
 
-export { database, expose, migrate };
+export { database, expose, migrate, request, requested };
 export type { Database, MigrateOptions, Open };

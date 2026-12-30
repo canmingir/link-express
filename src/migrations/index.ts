@@ -15,7 +15,7 @@ const ENTER_SCRATCH = `SELECT set_config('search_path', '${SCRATCH}, ' || curren
 
 const UNTRACKED =
   "Nothing was changed. If this database already has the current schema, mark it with the baseline command " +
-  "(link.migrate(app, {}, [\"baseline\"])), then start the app again.";
+  "(link-migrate baseline), then start the app again.";
 
 interface Entry {
   id: string;

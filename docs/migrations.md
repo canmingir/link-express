@@ -40,25 +40,10 @@ not run migrations.
 
 ## Set up a layer or an app
 
-1. Add `scripts/migrate.ts`. Use the layers in the same order as the app, with your own layer last:
-
-   ```ts
-   import * as link from "@canmingir/link-express/link";
-   import config from "../config";
-   import layer from "../src/layer";
-
-   link
-     .init(config)
-     .then((app) => app.use(layer))
-     .then((app) => link.migrate(app, { directory: `${import.meta.dir}/../src/migrations` }))
-     .then(() => process.exit(0))
-     .catch((error) => {
-       console.error(error.message);
-       process.exit(1);
-     });
-   ```
-
-   and `"migrate": "bun scripts/migrate.ts"` to the scripts in `package.json`.
+1. Add `"migrate": "link-migrate"` to the scripts in `package.json`. The command comes with link-express. It loads the
+   `server.ts` of the folder it runs in, and `link.run` then runs the command instead of starting the app. Migrations
+   are written to `src/migrations`, for the last layer that `server.ts` adds. If that is another one, such as a layer
+   for seeds, name yours: `link-migrate --layer nuc`.
 
 2. Write the first migration, with a local Postgres running:
 

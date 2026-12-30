@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DataTypes, literal, type ModelAttributes, type ModelOptions } from "sequelize";
@@ -124,7 +124,7 @@ describe("up", () => {
 
     const error = await message(createMigrator(db, base).up());
     expect(error).toContain("no migration records");
-    expect(error).toContain('link.migrate(app, {}, ["baseline"])');
+    expect(error).toContain("link-migrate baseline");
     expect(await tables(db)).toEqual(["A"]);
   });
 
@@ -498,6 +498,43 @@ describe("link", () => {
 
     expect(await tables(connect(uri))).not.toContain("LinkMigration");
   });
+
+  test("link-migrate runs commands on the app of server.ts without starting it", async () => {
+    const uri = await createDatabase();
+    const directory = mkdtempSync(join(tmpdir(), "link-app-"));
+    const root = join(import.meta.dir, "../..");
+    writeFileSync(
+      join(directory, "server.ts"),
+      `import * as link from ${JSON.stringify(join(root, "dist/src/link"))};
+      import { DataTypes } from ${JSON.stringify(join(root, "node_modules/sequelize"))};
+      import { Column, Model, Table } from ${JSON.stringify(join(root, "node_modules/sequelize-typescript"))};
+      class Note extends Model {}
+      Table({ tableName: "Note", timestamps: false })(Note);
+      Column({ type: DataTypes.TEXT })(Note.prototype, "text");
+      link.init({ project: { name: "app" }, postgres: { uri: ${JSON.stringify(uri)} } } as never)
+        .then((app) => app.use({ name: "host", setup(ctx) {
+          ctx.contribute(link.points.models, Note as never);
+          ctx.on("start", () => console.log("STARTED"));
+        } }))
+        .then((app) => app.use({ name: "seed", setup() {} }))
+        .then(link.run);`,
+    );
+    const run = (...args: string[]) => {
+      const { exitCode, stdout, stderr } = Bun.spawnSync(["bun", join(root, "bin/migrate.ts"), ...args], { cwd: directory });
+      return { exitCode, output: stdout.toString() + stderr.toString() };
+    };
+
+    const status = run("status");
+    expect(status.output).toContain("pending  link/0001-baseline");
+    expect(status.output).not.toContain("STARTED");
+    expect(status.exitCode).toBe(0);
+
+    expect(run("generate", "baseline").output).toContain("belong to a layer below seed");
+    expect(run("generate", "baseline", "--layer", "nope").output).toContain("there is no layer nope");
+    expect(run("--layer", "host", "generate", "baseline").exitCode).toBe(0);
+    expect(readdirSync(join(directory, "src/migrations")).sort()).toEqual(["0001-baseline.ts", "index.ts"]);
+    expect(run("nonsense").exitCode).toBe(1);
+  }, 30000);
 
   test("generate only runs on a local server", async () => {
     const remote = await app({ uri: "postgres://u:p@db.example.com:5432/live" });
