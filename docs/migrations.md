@@ -23,7 +23,7 @@ config, so for its own tables: `PG=postgres://... bun run migrate generate <name
 ```ts
 import migrations from "./migrations";
 
-for (const migration of migrations) ctx.contribute(link.points.migrations, migration);
+link.migrations(ctx, migrations);
 ```
 
 ```ts

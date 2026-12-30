@@ -374,7 +374,7 @@ describe("link", () => {
           Table({ tableName: "Note", timestamps: false })(Note);
           Column({ type: DataTypes.TEXT, defaultValue: "`${x}` \\\\ it's" })(Note.prototype, "text");
           ctx.contribute(link.points.models, Note as never);
-          for (const migration of migrations) ctx.contribute(link.points.migrations, migration);
+          link.migrations(ctx, migrations);
         },
       });
     };

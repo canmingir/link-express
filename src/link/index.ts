@@ -4,7 +4,7 @@ import http from "http";
 import Joi from "joi";
 import type { Application, RequestHandler, Router } from "express";
 import type { ModelCtor, Sequelize } from "sequelize-typescript";
-import { type App, createApp, KernelError, type LayerDefinition, point } from "../kernel";
+import { type App, createApp, KernelError, type LayerContext, type LayerDefinition, point } from "../kernel";
 import * as configModule from "../config";
 import type { Config } from "../config";
 import { createSequelize, internalModels, seed, seeding, type Seed } from "../database";
@@ -245,6 +245,10 @@ async function run(app: App): Promise<App> {
   process.once("SIGTERM", shutdown);
 
   return app;
+}
+
+function migrations(ctx: LayerContext, items: readonly Migration[]): void {
+  for (const item of items) ctx.contribute(points.migrations, item);
 }
 
 function signatures(route: Route): string[] {
@@ -575,7 +579,7 @@ function layer(config: LinkConfig, expose: (open: (name?: string) => Promise<Dat
   };
 }
 
-export { database, google, init, migrate, MigrationFailure, points, release, run, seeding };
+export { database, google, init, migrate, MigrationFailure, migrations, points, release, run, seeding };
 export type { Database, MigrateOptions };
 export type { Migration, MigrationContext, Migrator, Schema } from "../migrations";
 export type { GoogleGrant, GoogleProfile } from "../lib/google";
