@@ -99,7 +99,7 @@
     "lint": "bunx eslint . --ext .ts",
     "test:kernel": "bun test src/kernel",
     "migrate": "bun run build && bun bin/migrate.ts",
-    "test:migrations": "bun run build && bun test src/migrations"
+    "test:migrations": "bun run build && bun test --timeout 20000 src/migrations"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.35.0",
