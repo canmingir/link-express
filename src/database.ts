@@ -76,13 +76,21 @@ function metricsHooks(
   };
 }
 
+function withDatabase(uri: string, database: string): string {
+  const url = new URL(uri);
+  url.pathname = `/${database}`;
+  return url.href;
+}
+
 function createSequelize({
   uri,
   debug,
   models,
   metrics,
+  database,
 }: {
   uri: string;
+  database?: string;
   debug?: boolean;
   models: (string | ModelCtor)[];
   metrics?: Config["metrics"];
@@ -98,7 +106,9 @@ function createSequelize({
   const paths = models.filter((model): model is string => typeof model === "string");
   const classes = models.filter((model): model is ModelCtor => typeof model !== "string");
 
-  const sequelize = new Sequelize(process.env.PG || uri, {
+  const address = process.env.PG || uri;
+
+  const sequelize = new Sequelize(database ? withDatabase(address, database) : address, {
     logging: debug && console.log,
     models: paths,
     define: {

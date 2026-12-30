@@ -81,6 +81,7 @@ interface PostgresConfig {
   uri: string;
   debug?: boolean;
   sync?: boolean;
+  migrate?: boolean;
 }
 
 interface DynamodbConfig {

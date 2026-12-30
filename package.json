@@ -68,7 +68,8 @@
   "author": "NucTeam",
   "bin": {
     "event-listener": "./bin/event-listener.ts",
-    "link-dataset": "./bin/dataset.ts"
+    "link-dataset": "./bin/dataset.ts",
+    "link-migrate": "./bin/migrate.ts"
   },
   "exports": {
     ".": "./dist/index.js",
@@ -96,7 +97,9 @@
     "test": "bunx mocha",
     "test:watch": "bunx mocha --watch",
     "lint": "bunx eslint . --ext .ts",
-    "test:kernel": "bun test src/kernel"
+    "test:kernel": "bun test src/kernel",
+    "migrate": "bun run build && bun bin/migrate.ts",
+    "test:migrations": "bun run build && bun test --timeout 20000 src/migrations"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.35.0",
@@ -131,6 +134,7 @@
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "swagger-jsdoc": "^6.2.8",
+    "umzug": "^3.8.3",
     "uuid": "^10.0.0"
   },
   "devDependencies": {

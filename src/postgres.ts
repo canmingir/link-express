@@ -2,6 +2,7 @@ import config from "./config";
 import path from "path";
 import fs from "fs";
 import { createSequelize, internalModels } from "./database";
+import { RECORDS } from "./migrations/schema";
 
 const appConfig = config();
 
@@ -11,6 +12,10 @@ const metricsConfig = appConfig.metrics;
 
 if (!postgres) {
   throw new Error("Postgres configuration is required");
+}
+
+if (postgres.migrate) {
+  throw new Error("postgres.migrate needs link.init; platform.init does not run migrations");
 }
 
 const sequelize = createSequelize({
@@ -180,6 +185,7 @@ const ready: Promise<void> = postgres.sync
   ? new Promise<void>((resolve) => setImmediate(resolve)).then(async () => {
       project && (await associateModels());
       await sequelize.sync({ force: true });
+      await sequelize.query(`DROP TABLE IF EXISTS "${RECORDS}"`);
       await seed();
     })
   : Promise.resolve();

@@ -3,7 +3,7 @@ import http from "http";
 import Joi from "joi";
 import type { Application, RequestHandler, Router } from "express";
 import type { ModelCtor, Sequelize } from "sequelize-typescript";
-import { type App, createApp, KernelError, type LayerDefinition, point } from "../kernel";
+import { type App, createApp, KernelError, type LayerContext, type LayerDefinition, point } from "../kernel";
 import * as configModule from "../config";
 import type { Config } from "../config";
 import { createSequelize, internalModels, seed, seeding, type Seed } from "../database";
@@ -12,6 +12,15 @@ import { event as client } from "../event/client";
 import type { EventPayload, InitOptions } from "../event/client";
 import * as platform from "../platform";
 import { google } from "../lib/google";
+import {
+  createMigrator,
+  type Migration,
+  MigrationFailure,
+  migrations as linkMigrations,
+  validate as validateMigrations,
+} from "../migrations";
+import { RECORDS } from "../migrations/schema";
+import { type Database, database, expose, migrate, type MigrateOptions, type Open, requested } from "./migrate";
 
 interface Route {
   path: string;
@@ -56,6 +65,7 @@ const points = {
   middleware: point<Middleware>("link.middleware"),
   models: point<ModelCtor>("link.models"),
   seeds: point<Seed>("link.seeds"),
+  migrations: point<Migration>("link.migrations"),
   events: point<Subscription>("link.events"),
   eventBus: point<EventBus>("link.eventBus"),
   navigation: point<NavItem>("link.navigation"),
@@ -91,11 +101,22 @@ function release(): void {
 }
 
 async function init(config: LinkConfig = {}): Promise<App> {
+  const definition = layer(config, (open) => expose(app, open));
   const app = claim(() => createApp({ log: config.quiet ? () => {} : undefined }));
-  return app.use(layer(config));
+  return app.use(definition);
 }
 
 async function run(app: App): Promise<App> {
+  const command = requested();
+
+  if (command) {
+    await migrate(app, command.options, command.args).catch((reason) => {
+      console.error(reason.message);
+      process.exit(1);
+    });
+    process.exit(0);
+  }
+
   await app.start();
 
   const shutdown = () =>
@@ -113,6 +134,10 @@ async function run(app: App): Promise<App> {
   return app;
 }
 
+function migrations(ctx: LayerContext, items: readonly Migration[]): void {
+  for (const item of items) ctx.contribute(points.migrations, item);
+}
+
 function signatures(route: Route): string[] {
   const stack = (route.router as unknown as {
     stack?: { route?: { path: string; methods: Record<string, boolean> } }[];
@@ -128,7 +153,11 @@ function signatures(route: Route): string[] {
   );
 }
 
-function layer(config: LinkConfig): LayerDefinition {
+function layer(config: LinkConfig, expose: (open: Open) => void): LayerDefinition {
+  if (config.postgres?.sync && config.postgres.migrate) {
+    throw new Error("postgres.sync drops every table and cannot be combined with postgres.migrate");
+  }
+
   return {
     name: "link",
     setup(ctx) {
@@ -190,6 +219,22 @@ function layer(config: LinkConfig): LayerDefinition {
         },
       });
 
+      const migrations = ctx.define(points.migrations, {
+        cardinality: "list",
+        description:
+          "Schema migrations, applied in layer order when postgres.migrate is on and recorded as <layer>/<name>; a layer only changes its own tables",
+        schema: Joi.object({
+          name: Joi.string()
+            .pattern(/^\d{4}-[a-z0-9-]+$/)
+            .required(),
+          up: Joi.func().required(),
+          down: Joi.func(),
+          adopt: Joi.func(),
+        }),
+        builtins: linkMigrations,
+        validate: (handle) => validateMigrations(handle.contributions()),
+      });
+
       ctx.open(
         seeding,
         "Seeding: internal(model) returns link's own Organization, Project, Permission and Settings rows; seeds(contributions) picks the contributed seed sets to insert, each tagged with the layer that contributed it",
@@ -244,6 +289,32 @@ function layer(config: LinkConfig): LayerDefinition {
       let server: http.Server | undefined;
       let connected = false;
 
+      const open = async (name?: string): Promise<Database> => {
+        if (!config.postgres) throw new Error("this app has no postgres configuration");
+
+        const connection = createSequelize({
+          uri: config.postgres.uri,
+          debug: config.postgres.debug,
+          models: [...internalModels, ...models.items()],
+          database: name,
+        });
+
+        await (await import("../models")).init();
+
+        return {
+          sequelize: connection,
+          migrator: () => createMigrator(connection, migrations.contributions(), ctx.log),
+          owners: Object.fromEntries([
+            ...Object.values(connection.models).map((model) => [String(model.getTableName()), "link"]),
+            ...models.contributions().map(({ item, layer }) => [String(item.getTableName()), layer]),
+          ]),
+          names: (layer) =>
+            migrations.contributions().flatMap((entry) => (entry.layer === layer ? [entry.item.name] : [])),
+        };
+      };
+
+      expose(open);
+
       ctx.on("migrate", async () => {
         configModule.init(config as Config);
 
@@ -283,6 +354,14 @@ function layer(config: LinkConfig): LayerDefinition {
 
         if (sequelize && config.postgres?.sync) {
           await sequelize.sync({ force: true });
+          await sequelize.query(`DROP TABLE IF EXISTS "${RECORDS}"`);
+        }
+
+        if (sequelize && config.postgres?.migrate) {
+          const applied = await createMigrator(sequelize, migrations.contributions(), ctx.log).up();
+          ctx.log(applied.length ? `migrated: ${applied.join(", ")}` : "no pending migrations");
+        } else if (sequelize && !config.postgres?.sync && migrations.items().length > linkMigrations.length) {
+          ctx.log("migrations are not applied: postgres.migrate is off");
         }
 
         ctx.log(
@@ -388,7 +467,9 @@ function layer(config: LinkConfig): LayerDefinition {
   };
 }
 
-export { google, init, points, release, run, seeding };
+export { database, google, init, migrate, MigrationFailure, migrations, points, release, run, seeding };
+export type { Database, MigrateOptions };
+export type { Migration, MigrationContext, Migrator, Schema } from "../migrations";
 export type { GoogleGrant, GoogleProfile } from "../lib/google";
 export type { EventBus, LinkConfig, Middleware, NavItem, Route, Subscription };
 export * from "../kernel";
