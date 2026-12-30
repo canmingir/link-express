@@ -1,8 +1,8 @@
 import type { Migration } from "../types";
-import m0001Baseline from "./0001-baseline";
+import m0001_baseline from "./0001-baseline";
 
 const migrations: Migration[] = [
-  m0001Baseline,
+  m0001_baseline,
 ];
 
 export default migrations;

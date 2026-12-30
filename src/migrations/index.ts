@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import type { QueryOptions, Transaction } from "sequelize";
 import type { Sequelize } from "sequelize-typescript";
 import { Umzug } from "umzug";
@@ -10,8 +11,10 @@ import type { Migration, MigrationContext } from "./types";
 const BASELINE = "0001-baseline";
 const LOCK = "hashtext('link-express.migrations')";
 const LOCK_TIMEOUT = "5s";
-const SCRATCH = "link_scratch";
-const ENTER_SCRATCH = `SELECT set_config('search_path', '${SCRATCH}, ' || current_setting('search_path'), true)`;
+
+const scratch = () => `link_scratch_${randomUUID().replace(/-/g, "")}`;
+const enter = (schema: string) =>
+  `SELECT set_config('search_path', '${schema}, ' || current_setting('search_path'), true)`;
 
 const UNTRACKED =
   "Nothing was changed. If this database already has the current schema, mark it with the baseline command " +
@@ -23,8 +26,15 @@ interface Entry {
   migration: Migration;
 }
 
+interface Connections {
+  config: object;
+  connect(config: object): Promise<{ query(sql: string): Promise<{ rows: any[] }> }>;
+  disconnect(connection: object): Promise<void>;
+}
+
 interface Expectation {
   created: Schema;
+  extensions: string[];
   edits: { table: string; object: string; sql?: string }[];
 }
 
@@ -88,22 +98,27 @@ function createMigrator(
 
   const { query } = contextOf();
 
-  const locked = <T>(work: () => Promise<T>): Promise<T> =>
-    sequelize.transaction(async (transaction) => {
-      const holder = contextOf(transaction);
+  const locked = async <T>(work: () => Promise<T>): Promise<T> => {
+    const connections = sequelize.connectionManager as unknown as Connections;
+    const holder = await connections.connect(connections.config);
+
+    try {
       await holder.query(
-        "SET LOCAL idle_in_transaction_session_timeout = 0; SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0",
+        "BEGIN; SET LOCAL idle_in_transaction_session_timeout = 0; SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0",
       );
 
-      const [{ free }] = await holder.query<{ free: boolean }>(`SELECT pg_try_advisory_xact_lock(${LOCK}) AS free`);
+      const { rows } = await holder.query(`SELECT pg_try_advisory_xact_lock(${LOCK}) AS free`);
 
-      if (!free) {
+      if (!rows[0].free) {
         log("waiting for another instance to finish migrating");
         await holder.query(`SELECT pg_advisory_xact_lock(${LOCK})`);
       }
 
-      return work();
-    });
+      return await work();
+    } finally {
+      await connections.disconnect(holder);
+    }
+  };
 
   const migrating = <T>(work: (context: MigrationContext) => Promise<T>): Promise<T> =>
     sequelize.transaction(async (transaction) => {
@@ -168,41 +183,50 @@ function createMigrator(
 
   const replayed = async <T>(work: (context: MigrationContext, owners: Record<string, string>) => Promise<T>): Promise<T> => {
     const owners: Record<string, string> = {};
-    await query(`DROP SCHEMA IF EXISTS ${SCRATCH} CASCADE; CREATE SCHEMA ${SCRATCH}`);
+    const schema = scratch();
+    await query(`CREATE SCHEMA ${schema}`);
 
     try {
       for (const { layer, migration } of entries) {
         await sequelize.transaction(async (transaction) => {
           const context = contextOf(transaction);
-          await context.query(ENTER_SCRATCH);
+          await context.query(enter(schema));
           await migration.up(context);
           for (const table of await tables(context.query)) owners[table] ??= layer;
         });
       }
 
       return await discarded(async (context) => {
-        await context.query(ENTER_SCRATCH);
+        await context.query(enter(schema));
         return work(context, owners);
       });
     } finally {
-      await query(`DROP SCHEMA ${SCRATCH} CASCADE`);
+      await query(`DROP SCHEMA ${schema} CASCADE`);
     }
   };
 
   const expectations = async (context: MigrationContext) => {
     const { query: run } = context;
-    const before = await extensions(run);
+    let installed = await extensions(run);
+    const schema = scratch();
     const expected = new Map<string, Expectation>();
     let last: Schema = {};
 
-    await run(`SAVEPOINT expected; CREATE SCHEMA ${SCRATCH}; ${ENTER_SCRATCH}`);
+    await run(`SAVEPOINT expected; CREATE SCHEMA ${schema}; ${enter(schema)}`);
 
     for (const entry of entries.filter(isBaseline)) {
-      await entry.migration.up(context);
+      await entry.migration.up(context).catch((error) => {
+        if (error?.original?.code !== "42710") throw error;
+        throw new MigrationFailure(
+          `${entry.id}: ${error.message}. A baseline has to use CREATE EXTENSION IF NOT EXISTS, the database may have it already`,
+        );
+      });
       const next = await snapshot(run);
       const previous = last;
+      const present = await extensions(run);
 
       expected.set(entry.id, {
+        extensions: present.filter((name) => !installed.includes(name)),
         created: Object.fromEntries(Object.entries(next).filter(([table]) => !previous[table])),
         edits: Object.keys(next)
           .filter((table) => previous[table])
@@ -213,12 +237,12 @@ function createMigrator(
           ),
       });
       last = next;
+      installed = present;
     }
 
-    const missing = (await extensions(run)).filter((name) => !before.includes(name));
     await run("ROLLBACK TO SAVEPOINT expected");
 
-    return { expected, missing, owned: Object.keys(last) };
+    return { expected, owned: Object.keys(last) };
   };
 
   const requireEmpty = async () => {
@@ -285,7 +309,7 @@ function createMigrator(
           const pending = entries.filter((entry) => isBaseline(entry) && !done.includes(entry.id));
           if (!pending.length) return [];
 
-          const { expected, missing, owned } = await expectations(context);
+          const { expected, owned } = await expectations(context);
           const current = await snapshot(run);
           const existing = Object.keys(current);
 
@@ -304,6 +328,8 @@ function createMigrator(
           for (const { migration } of adopted) await migration.adopt?.(context);
 
           const actual = await snapshot(run);
+          const present = await extensions(run);
+          const missing = adopted.flatMap(({ id }) => expected.get(id)!.extensions).filter((name) => !present.includes(name));
           const wanted: Schema = {};
           const found: Schema = {};
           const whole = new Set<string>();

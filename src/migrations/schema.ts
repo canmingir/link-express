@@ -86,7 +86,7 @@ async function structure(query: Query): Promise<Structure> {
 const describe = ({ type, labels, notNull, identity, generated, fallback }: Column) =>
   [
     type,
-    labels && `(${labels.map((label) => `'${label}'`).join(", ")})`,
+    labels && `(${labels.map((label) => `'${label.replace(/'/g, "''")}'`).join(", ")})`,
     notNull && "NOT NULL",
     identity && `IDENTITY ${identity}`,
     generated && `GENERATED ${generated}`,

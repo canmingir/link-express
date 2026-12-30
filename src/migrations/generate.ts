@@ -219,7 +219,7 @@ const block = (sql: string[]) =>
     .replace(/[\\`]|\$\{/g, "\\$&")
     .replace(/\r/g, "\\r");
 
-const variable = (name: string) => `m${name.replace(/-(.)/g, (_, letter: string) => letter.toUpperCase())}`;
+const variable = (name: string) => `m${name.replace(/-/g, "_")}`;
 
 function write(directory: string, types: string, name: string, { up, down }: Plan): string {
   const file = path.join(directory, `${name}.ts`);

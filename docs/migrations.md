@@ -51,7 +51,8 @@ not run migrations.
    bun run migrate generate baseline
    ```
 
-   It creates every table of the layer. It has no `down`, which would drop all of them. Add extensions by hand.
+   It creates every table of the layer. It has no `down`, which would drop all of them. Add extensions by hand, with
+   `CREATE EXTENSION IF NOT EXISTS`.
 
 3. Contribute the migrations in the `setup` of the layer:
 

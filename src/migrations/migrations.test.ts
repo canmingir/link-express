@@ -78,6 +78,21 @@ describe("up", () => {
     expect(await tables(db)).toEqual(["A", "B", "LinkMigration"]);
   });
 
+  test("works with a pool of one connection", async () => {
+    const uri = await createDatabase();
+    const db = new Sequelize(uri, { logging: false, pool: { max: 1, acquire: 2000 } });
+    connections.push(db);
+    db.define("A", { id: { type: DataTypes.INTEGER, primaryKey: true }, name: DataTypes.TEXT }, { freezeTableName: true, timestamps: false });
+    const added = on("base", item("0002-x", `CREATE TABLE "X" (id INTEGER)`, { down: ({ query }) => query(`DROP TABLE "X"`) }));
+    const migrator = createMigrator(db, [...base, ...added]);
+
+    expect(await createMigrator(db, base).check()).toEqual([]);
+    expect(await Promise.all([migrator.up(), migrator.up()])).toContainEqual(["base/0001-baseline", "base/0002-x"]);
+    expect(await migrator.down()).toBe("base/0002-x");
+    await db.query(`DROP TABLE "LinkMigration"`);
+    expect(await migrator.baseline()).toEqual(["base/0001-baseline"]);
+  });
+
   test("a failing migration rolls back alone and is retried", async () => {
     const db = connect(await createDatabase());
     const broken = on("base", item("0002-half", `ALTER TABLE "A" ADD COLUMN x TEXT; SELECT 1 / 0`));
@@ -249,6 +264,34 @@ describe("baseline", () => {
     expect(await migrator.baseline()).toEqual(["upper/0001-baseline"]);
   });
 
+  test("tells enum labels with quotes apart", async () => {
+    const quoted = on("base", item("0001-baseline", `CREATE TYPE k AS ENUM ('a', 'b'); CREATE TABLE "A" (k k)`));
+    const db = connect(await createDatabase());
+    await db.query(`CREATE TYPE k AS ENUM ('a'', ''b'); CREATE TABLE "A" (k k)`);
+
+    expect(await message(createMigrator(db, quoted).baseline())).toContain('"A" column k: expected');
+  });
+
+  test("needs only the extensions of the layers it marks, after adopt", async () => {
+    const extension = "CREATE EXTENSION IF NOT EXISTS unaccent";
+    const withExtension = on("upper", item("0001-baseline", `${extension}; CREATE TABLE "B" (id INTEGER)`));
+    const db = connect(await createDatabase());
+    await db.query(`CREATE TABLE "A" (id INTEGER PRIMARY KEY, name TEXT)`);
+    expect(await createMigrator(db, [...base, ...withExtension]).baseline()).toEqual(["base/0001-baseline"]);
+
+    await db.query(`CREATE TABLE "B" (id INTEGER)`);
+    const adopting = on("upper", { ...withExtension[0].item, adopt: ({ query }) => query(extension) });
+    expect(await createMigrator(db, [...base, ...adopting]).baseline()).toEqual(["upper/0001-baseline"]);
+  });
+
+  test("explains a baseline that creates an extension twice", async () => {
+    const db = connect(await createDatabase());
+    await db.query(`CREATE EXTENSION unaccent; CREATE TABLE "A" (id INTEGER)`);
+    const twice = on("base", item("0001-baseline", `CREATE EXTENSION unaccent; CREATE TABLE "A" (id INTEGER)`));
+
+    expect(await message(createMigrator(db, twice).baseline())).toContain("CREATE EXTENSION IF NOT EXISTS");
+  });
+
   test("reports a missing extension", async () => {
     const db = connect(await createDatabase());
     await db.query(`CREATE TABLE "A" (id INTEGER PRIMARY KEY)`);
@@ -396,6 +439,23 @@ describe("plan", () => {
     };
     const linked = on("base", item("0002-b", `CREATE TABLE "B" (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES "A" (id))`));
     expect(await message(plan(retyped, [...base, ...linked]))).toContain("write it by hand");
+  });
+
+  test("leaves a schema with a similar name alone", async () => {
+    const db = connect(await createDatabase());
+    await db.query(`CREATE SCHEMA link_scratch; CREATE TABLE link_scratch.kept (id INTEGER)`);
+    await createMigrator(db, base).check();
+
+    expect(await rows(db, "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'link%'")).toEqual([{ nspname: "link_scratch" }]);
+    expect(await rows(db, "SELECT count(*)::int AS n FROM link_scratch.kept")).toEqual([{ n: 0 }]);
+  });
+
+  test("imports migrations with similar names", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "link-migrations-"));
+    for (const name of ["0002-add-1", "0002-add1"]) write(directory, "../types", name, { up: ["SELECT 1"], warnings: [] });
+    const { default: list } = await import(join(directory, "index.ts"));
+
+    expect(list.map(({ name }: Migration) => name)).toEqual(["0002-add-1", "0002-add1"]);
   });
 
   test("writes line breaks inside values as they are", async () => {
