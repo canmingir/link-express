@@ -13,6 +13,10 @@ if (!postgres) {
   throw new Error("Postgres configuration is required");
 }
 
+if (postgres.migrate) {
+  throw new Error("postgres.migrate needs link.init; platform.init does not run migrations");
+}
+
 const sequelize = createSequelize({
   uri: postgres.uri,
   debug: postgres.debug,

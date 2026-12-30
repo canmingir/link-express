@@ -195,7 +195,7 @@ export class App {
     };
   }
 
-  private seal(): void {
+  seal(): void {
     for (const point of this.points.values()) point.seal();
     for (const point of this.points.values()) point.verify();
     for (const { surface, point } of this.surfaces) surface.compose(point.items());

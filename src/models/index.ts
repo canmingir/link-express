@@ -5,14 +5,8 @@ import Setting from "./Settings.model";
 import Notebook from "./Notebook.model";
 import NotebookBlock from "./NotebookBlock.model";
 
-let _init = false;
-
 async function init(): Promise<boolean> {
-  if (!_init) {
-    _init = true;
-  } else {
-    return false;
-  }
+  if (Organization.associations?.permissions) return false;
 
   Organization.hasMany(Permission, {
     foreignKey: "organizationId",

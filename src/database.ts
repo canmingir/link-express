@@ -81,8 +81,10 @@ function createSequelize({
   debug,
   models,
   metrics,
+  database,
 }: {
   uri: string;
+  database?: string;
   debug?: boolean;
   models: (string | ModelCtor)[];
   metrics?: Config["metrics"];
@@ -99,6 +101,7 @@ function createSequelize({
   const classes = models.filter((model): model is ModelCtor => typeof model !== "string");
 
   const sequelize = new Sequelize(process.env.PG || uri, {
+    ...(database && { database }),
     logging: debug && console.log,
     models: paths,
     define: {
