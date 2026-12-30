@@ -470,6 +470,7 @@ describe("link", () => {
     const { default: migrations } = await import(join(directory, "index.ts"));
 
     expect(migrations.map(({ name }: Migration) => name)).toEqual(["0001-baseline"]);
+    expect(migrations[0].down).toBeUndefined();
     await link.migrate(await create(migrations), {}, ["check"]);
     await link.migrate(await create(migrations), { directory }, ["generate", "again"]);
     expect(readdirSync(directory).sort()).toEqual(["0001-baseline.ts", "index.ts"]);

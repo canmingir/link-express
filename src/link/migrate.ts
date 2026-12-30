@@ -94,6 +94,7 @@ async function generate(app: App, title: string | undefined, options: MigrateOpt
 
   const number = Number(names[names.length - 1]?.slice(0, 4) ?? 0) + 1;
   const name = `${String(number).padStart(4, "0")}-${title}`;
+  if (number === 1) delete plan.down;
   const file = write(options.directory, options.types ?? "@canmingir/link-express/link", name, plan);
 
   console.log(`${plan.up.join(";\n")};\n\nwritten to ${file}`);
