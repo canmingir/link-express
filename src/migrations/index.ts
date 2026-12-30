@@ -9,6 +9,7 @@ import type { Migration, MigrationContext } from "./types";
 
 const BASELINE = "0001-baseline";
 const LOCK = "hashtext('link-express.migrations')";
+const LOCK_TIMEOUT = "5s";
 
 const UNTRACKED =
   "Nothing was changed. If this database already has the current schema, mark it with the baseline command " +
@@ -97,6 +98,13 @@ function createMigrator(
       return work();
     });
 
+  const migrating = <T>(work: (context: MigrationContext) => Promise<T>): Promise<T> =>
+    sequelize.transaction(async (transaction) => {
+      const context = contextOf(transaction);
+      await context.query(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
+      return work(context);
+    });
+
   const discarded = async <T>(work: (context: MigrationContext, transaction: Transaction) => Promise<T>): Promise<T> => {
     const transaction = await sequelize.transaction();
 
@@ -122,32 +130,34 @@ function createMigrator(
   const record = (id: string, run: MigrationContext["query"]) =>
     run(`INSERT INTO "${RECORDS}" (name) VALUES ($1)`, { bind: [id] });
 
-  const umzug = new Umzug({
-    migrations: entries.map((entry) => ({
-      name: entry.id,
-      up: () =>
-        sequelize
-          .transaction(async (transaction) => {
-            const context = contextOf(transaction);
-            await entry.migration.up(context);
-            await record(entry.id, context.query);
-          })
-          .catch((error) => {
-            if (isBaseline(entry) && error?.original?.code === "42P07") {
-              throw new MigrationFailure(`${error.message} but ${entry.id} is not recorded. ${UNTRACKED}`);
-            }
-            throw error;
-          }),
-      down: () =>
-        sequelize.transaction(async (transaction) => {
-          const context = contextOf(transaction);
-          await entry.migration.down!(context);
-          await context.query(`DELETE FROM "${RECORDS}" WHERE name = $1`, { bind: [entry.id] });
-        }),
-    })),
-    storage: { executed: () => applied(), logMigration: async () => {}, unlogMigration: async () => {} },
-    logger: undefined,
-  });
+  const runner = (context: MigrationContext) =>
+    new Umzug<MigrationContext>({
+      context,
+      migrations: entries.map(({ id, migration }) => ({
+        name: id,
+        up: () => migration.up(context),
+        down: () => migration.down!(context),
+      })),
+      storage: {
+        executed: () => applied(context.query),
+        logMigration: async ({ name }) => {
+          await record(name, context.query);
+        },
+        unlogMigration: async ({ name }) => {
+          await context.query(`DELETE FROM "${RECORDS}" WHERE name = $1`, { bind: [name] });
+        },
+      },
+      logger: undefined,
+    });
+
+  const apply = (id: string) =>
+    migrating((context) => runner(context).up({ migrations: [id] })).catch((error) => {
+      const entry = entries.find((candidate) => candidate.id === id)!;
+      if (isBaseline(entry) && error?.cause?.original?.code === "42P07") {
+        throw new MigrationFailure(`${error.cause.message} but ${id} is not recorded. ${UNTRACKED}`);
+      }
+      throw error;
+    });
 
   const requireEmpty = async () => {
     if ((await tables(query)).length || (await applied()).length) {
@@ -180,7 +190,9 @@ function createMigrator(
         if (unknown.length) log(`applied by another version of the app: ${unknown.join(", ")}`);
 
         await prepare();
-        return (await umzug.up()).map(({ name }) => name);
+        const pending = (await runner(contextOf()).pending()).map(({ name }) => name);
+        for (const id of pending) await apply(id);
+        return pending;
       }),
 
     down: () =>
@@ -192,14 +204,13 @@ function createMigrator(
         if (!entry) throw new MigrationFailure(`${last} is not part of this version of the app`);
         if (!entry.migration.down) throw new MigrationFailure(`${last} has no down and cannot be reverted`);
 
-        await umzug.down({ migrations: [last] });
+        await migrating((context) => runner(context).down({ migrations: [last] }));
         return last;
       }),
 
     baseline: () =>
       locked(() =>
-        sequelize.transaction(async (transaction) => {
-          const context = contextOf(transaction);
+        migrating(async (context) => {
           const { query: run } = context;
           const done = await applied(run);
           const pending = entries.filter((entry) => isBaseline(entry) && !done.includes(entry.id));

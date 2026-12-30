@@ -57,6 +57,7 @@ function statements(from: Structure, to: Structure): { sql: string[]; warnings: 
   const cleaned: string[] = [];
   const warnings: string[] = [];
   const unsupported: string[] = [];
+  const fresh: { type: string; label: string }[] = [];
 
   const before = enums(from);
   const after = enums(to);
@@ -68,8 +69,10 @@ function statements(from: Structure, to: Structure): { sql: string[]; warnings: 
       types.push(`CREATE TYPE ${type} AS ENUM (${labels.map(literal).join(", ")})`);
     } else if (old.join("\0") !== labels.join("\0")) {
       const added = addedLabels(type, old, labels);
-      if (added) types.push(...added);
-      else unsupported.push(`${type}: enum values were removed or reordered`);
+      if (added) {
+        types.push(...added);
+        fresh.push(...labels.filter((label) => !old.includes(label)).map((label) => ({ type, label })));
+      } else unsupported.push(`${type}: enum values were removed or reordered`);
     }
   }
 
@@ -169,6 +172,16 @@ function statements(from: Structure, to: Structure): { sql: string[]; warnings: 
         altered.push(`${alter} ${wanted.notNull ? "SET" : "DROP"} NOT NULL`);
         if (wanted.notNull) warnings.push(`${table}.${column}: fails if a row has no value, it becomes required`);
       }
+    }
+  }
+
+  const users = [...created, ...altered, ...constraints, ...indexes];
+
+  for (const { type, label } of fresh) {
+    if (users.some((sql) => sql.includes(`${literal(label)}::${type}`))) {
+      unsupported.push(
+        `${type}: ${literal(label)} is added and used at once, which Postgres refuses in one transaction; add the value in one migration and use it in the next`,
+      );
     }
   }
 

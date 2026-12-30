@@ -12,7 +12,8 @@ Each layer owns the migrations of its own tables. Apps above it get them with th
 
 `generate` and `check` work in a temporary database on the configured server, which has to be local. The generated SQL
 is tried there before it is written. `generate` refuses changes to the tables of a lower layer, and changes it cannot
-write, such as removing an enum value.
+write, such as removing an enum value. A new enum value cannot be used in the migration that adds it, for example as a
+default: generate the value first, then change the default and generate again.
 
 The server is `postgres.uri` in the app's own config, or `PG` when it is set. link-express is not an app and has no such
 config, so for its own tables: `PG=postgres://... bun run migrate generate <name>`.
@@ -52,6 +53,8 @@ cannot be combined with `postgres.sync`, which drops every table.
 
 - Each migration runs in its own transaction. If one fails, it is rolled back and the app does not start.
 - Only one instance migrates at a time; the others wait.
+- A migration waits at most 5 seconds for a locked table, so that it does not block the queries behind it, then fails as
+  above. One that needs longer sets its own: `SET LOCAL lock_timeout = '30s'`.
 - `query` always uses the migration's transaction. Statements that Postgres refuses in a transaction, such as
   `CREATE INDEX CONCURRENTLY`, cannot be used.
 - A layer only changes its own tables, and never edits a migration that has been released.

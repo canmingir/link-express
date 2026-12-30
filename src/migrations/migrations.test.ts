@@ -101,6 +101,23 @@ describe("up", () => {
     expect(waits.length).toBe(2);
   });
 
+  test("gives up on a locked table instead of blocking its readers", async () => {
+    const uri = await createDatabase();
+    const db = connect(uri);
+    await createMigrator(db, base).up();
+    const migrator = createMigrator(db, [...base, ...on("base", item("0002-x", `ALTER TABLE "A" ADD COLUMN x TEXT`))]);
+    const holder = await connect(uri).transaction();
+
+    try {
+      await holder.sequelize.query(`SELECT * FROM "A"`, { transaction: holder });
+      expect(await message(migrator.up())).toContain("lock timeout");
+    } finally {
+      await holder.rollback();
+    }
+
+    expect(await migrator.up()).toEqual(["base/0002-x"]);
+  }, 15000);
+
   test("refuses a database that has tables but no records, and leaves it alone", async () => {
     const db = connect(await createDatabase());
     await db.query(`CREATE TABLE "A" (id INTEGER PRIMARY KEY, name TEXT)`);
@@ -286,6 +303,24 @@ describe("plan", () => {
     expect(result.up).toEqual([`ALTER TYPE "enum_E_k" ADD VALUE 'b' AFTER 'a'`]);
     expect(result.down).toBeUndefined();
     expect(await message(plan(E("a"), old))).toContain("written by hand");
+  });
+
+  test("refuses to add an enum value and use it in the same migration", async () => {
+    const old = on(
+      "base",
+      item("0001-baseline", `CREATE TYPE "enum_E_k" AS ENUM ('a'); CREATE TABLE "E" (id INTEGER PRIMARY KEY, k "enum_E_k" DEFAULT 'a')`),
+    );
+    const E = (defaultValue: string) => ({ E: { attributes: { id: key, k: { type: DataTypes.ENUM("a", "b"), defaultValue } } } });
+
+    expect(await message(plan(E("b"), old))).toContain("use it in the next");
+
+    const first = await plan(E("a"), old);
+    const added = [...old, ...on("base", item("0002-b", first.up.join(";\n")))];
+    const second = await plan(E("b"), added);
+    const all = [...added, ...on("base", item("0003-default", second.up.join(";\n")))];
+    const db = connect(await createDatabase());
+
+    expect(await createMigrator(db, all).up()).toEqual(["base/0001-baseline", "base/0002-b", "base/0003-default"]);
   });
 
   test("does not write changes to a lower layer's table", async () => {
