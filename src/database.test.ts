@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { createSequelize } from "./database";
+import { createMigrator } from "./migrations";
 
 const { PG, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN } = process.env;
 const original = { PG, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN };
@@ -74,6 +75,17 @@ describe("postgres.iam", () => {
       expect(url.searchParams.get("X-Amz-Credential")).toContain("/us-east-1/rds-db/");
       expect(url.searchParams.get("X-Amz-Signature")).toBeTruthy();
     }
+  });
+
+  test("the connection that holds the migration lock sends a token too", async () => {
+    const sent = await passwords(async (port) => {
+      const sequelize = createSequelize({ uri: `postgres://app@127.0.0.1:${port}/app`, iam, models: [] });
+      await expect(createMigrator(sequelize, []).up()).rejects.toThrow();
+      await sequelize.close();
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Action=connect&DBUser=app");
   });
 
   test("without it the password of the uri is used", async () => {

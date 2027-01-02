@@ -28,7 +28,7 @@ interface Entry {
 
 interface Connections {
   config: object;
-  connect(config: object): Promise<{ query(sql: string): Promise<{ rows: any[] }> }>;
+  _connect(config: object): Promise<{ query(sql: string): Promise<{ rows: any[] }> }>;
   disconnect(connection: object): Promise<void>;
 }
 
@@ -100,7 +100,8 @@ function createMigrator(
 
   const locked = async <T>(work: () => Promise<T>): Promise<T> => {
     const connections = sequelize.connectionManager as unknown as Connections;
-    const holder = await connections.connect(connections.config);
+    // Not connect(): only _connect() runs the beforeConnect hook that signs in with IAM.
+    const holder = await connections._connect(connections.config);
 
     try {
       await holder.query(
