@@ -20,6 +20,7 @@ if (postgres.migrate) {
 
 const sequelize = createSequelize({
   uri: postgres.uri,
+  iam: postgres.iam,
   debug: postgres.debug,
   models: [
     ...internalModels,

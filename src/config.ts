@@ -79,6 +79,7 @@ interface OpenapiConfig {
 
 interface PostgresConfig {
   uri: string;
+  iam?: { region: string };
   debug?: boolean;
   sync?: boolean;
   migrate?: boolean;

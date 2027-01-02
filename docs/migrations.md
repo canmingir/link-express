@@ -188,7 +188,8 @@ adopt: ({ query }) => query(`ALTER TABLE IF EXISTS "TwinNote" ALTER COLUMN quest
 | `down`            | Reverts the last one, if it has a `down`          | configured, **changes it** |
 | `baseline`        | Marks an existing database                        | configured, **changes it** |
 
-`PG` overrides `postgres.uri` in all of them. The command prints the server it uses.
+`PG` overrides `postgres.uri` in all of them. With `postgres.iam: { region }` the app signs in to RDS with IAM
+tokens instead of a password; `PG` turns that off too. The command prints the server it uses.
 
 `down` is for development. It does not bring back deleted data, and it deletes the data of a column that `up` added. In
 production, fix a mistake with a new migration.
