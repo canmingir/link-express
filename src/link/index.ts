@@ -294,6 +294,7 @@ function layer(config: LinkConfig, expose: (open: Open) => void): LayerDefinitio
 
         const connection = createSequelize({
           uri: config.postgres.uri,
+          iam: config.postgres.iam,
           debug: config.postgres.debug,
           models: [...internalModels, ...models.items()],
           database: name,
@@ -334,6 +335,7 @@ function layer(config: LinkConfig, expose: (open: Open) => void): LayerDefinitio
         if (config.postgres) {
           sequelize = createSequelize({
             uri: config.postgres.uri,
+            iam: config.postgres.iam,
             debug: config.postgres.debug,
             models: [...internalModels, ...models.items()],
             metrics: config.metrics,

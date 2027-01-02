@@ -1,4 +1,5 @@
 import path from "path";
+import { Signer } from "@aws-sdk/rds-signer";
 import type { InstanceDestroyOptions } from "sequelize";
 import {
   Model,
@@ -82,14 +83,29 @@ function withDatabase(uri: string, database: string): string {
   return url.href;
 }
 
+// RDS checks the token only while a connection opens, so each new one signs its own and open ones outlive it.
+function signIn(sequelize: Sequelize, region: string): void {
+  const { host, port, username } = sequelize.config;
+
+  if (!host || !username) throw new Error("postgres.iam needs a host and a user in postgres.uri");
+
+  const signer = new Signer({ hostname: host, port: Number(port ?? 5432), username, region });
+
+  sequelize.addHook("beforeConnect", async (config: { password?: string | null }) => {
+    config.password = await signer.getAuthToken();
+  });
+}
+
 function createSequelize({
   uri,
+  iam,
   debug,
   models,
   metrics,
   database,
 }: {
   uri: string;
+  iam?: { region: string };
   database?: string;
   debug?: boolean;
   models: (string | ModelCtor)[];
@@ -121,6 +137,9 @@ function createSequelize({
   });
 
   if (classes.length) sequelize.addModels(classes);
+
+  // PG points to another server, which has its own password.
+  if (iam && !process.env.PG) signIn(sequelize, iam.region);
 
   return sequelize;
 }
